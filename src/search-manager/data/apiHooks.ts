@@ -5,8 +5,6 @@ import {
   useInfiniteQuery,
   useQuery,
 } from '@tanstack/react-query';
-import { MeiliSearch } from 'meilisearch';
-
 import type { SearchFilter } from '../core/filters';
 
 import {
@@ -21,13 +19,15 @@ import {
   type SearchIndexType,
   fetchContentHits,
 } from './api';
+import { MeilisearchClient } from './meilisearchClient';
+import type { SearchClient } from './searchClient';
 
 /**
- * Load the Meilisearch connection details from the CMS: the URL to use, the name of the course or library index, and
+ * Load the search engine connection details from the CMS: the URL to use, the name of the course or library index, and
  * an API key specific to the current user that allows it to search all content they have permission to view.
  */
 export const useContentSearchConnection = (indexType: SearchIndexType): {
-  client?: MeiliSearch;
+  client?: SearchClient;
   indexName?: string;
   hasConnectionError: boolean;
 } => {
@@ -46,7 +46,7 @@ export const useContentSearchConnection = (indexType: SearchIndexType): {
     if (connectionDetails?.apiKey === undefined || connectionDetails?.url === undefined) {
       return undefined;
     }
-    return new MeiliSearch({ host: connectionDetails.url, apiKey: connectionDetails.apiKey });
+    return new MeilisearchClient(connectionDetails.url, connectionDetails.apiKey);
   }, [connectionDetails?.apiKey, connectionDetails?.url]);
 
   return { client, indexName, hasConnectionError };
@@ -63,7 +63,7 @@ export const buildSearchQueryKey = ({
   tagsFilter,
   sort,
 }: {
-  client?: MeiliSearch;
+  client?: SearchClient;
   indexName?: string;
   extraFilter?: SearchFilter;
   searchKeywords: string;
@@ -75,8 +75,8 @@ export const buildSearchQueryKey = ({
 }) => [
   'content_search',
   'results',
-  client?.config.apiKey,
-  client?.config.host,
+  client?.apiKey,
+  client?.host,
   indexName,
   extraFilter,
   searchKeywords,
@@ -104,8 +104,8 @@ export const useContentSearchResults = ({
   limit,
   enabled = true,
 }: {
-  /** The Meilisearch API client */
-  client?: MeiliSearch;
+  /** The search client */
+  client?: SearchClient;
   /** Which search index contains the content data */
   indexName?: string;
   /** Other filters to apply to the search, e.g. course ID */
@@ -207,8 +207,8 @@ export const useContentSearchResults = ({
  * Also the user can use a keyword search to find specific tags.
  */
 export const useTagFilterOptions = (args: {
-  /** The Meilisearch client instance */
-  client?: MeiliSearch;
+  /** The search client instance */
+  client?: SearchClient;
   /** Which index to search */
   indexName?: string;
   /** Overall query string for the search; may be empty */
@@ -227,8 +227,8 @@ export const useTagFilterOptions = (args: {
     queryKey: [
       'content_search',
       'tag_filter_options',
-      args.client?.config.apiKey,
-      args.client?.config.host,
+      args.client?.apiKey,
+      args.client?.host,
       args.indexName,
       args.extraFilter,
       args.searchKeywords,
@@ -253,8 +253,8 @@ export const useTagFilterOptions = (args: {
     queryKey: [
       'content_search',
       'tags_keyword_search_data',
-      args.client?.config.apiKey,
-      args.client?.config.host,
+      args.client?.apiKey,
+      args.client?.host,
       args.indexName,
       args.extraFilter,
       args.blockTypesFilter,
@@ -304,8 +304,8 @@ export const useGetBlockTypes = (extraFilters: SearchFilter, indexType: SearchIn
     enabled: client !== undefined && indexName !== undefined,
     queryKey: [
       'content_search',
-      client?.config.apiKey,
-      client?.config.host,
+      client?.apiKey,
+      client?.host,
       indexName,
       extraFilters,
       'block_types',
@@ -328,8 +328,8 @@ export const useGetContentHits = (
     enabled: client !== undefined && indexName !== undefined,
     queryKey: [
       'content_search',
-      client?.config.apiKey,
-      client?.config.host,
+      client?.apiKey,
+      client?.host,
       indexName,
       extraFilters,
     ],

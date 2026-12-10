@@ -21,3 +21,4 @@ export { default as SearchSortWidget } from './SearchSortWidget';
 export { default as Stats } from './Stats';
 
 export type { CollectionHit, ContainerHit, ContentHit, ContentHitTags } from './data/api';
+export type { SearchClient } from './data/searchClient';

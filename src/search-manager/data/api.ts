@@ -1,14 +1,9 @@
 import { camelCaseObject, getConfig } from '@edx/frontend-platform';
 import { getAuthenticatedHttpClient } from '@edx/frontend-platform/auth';
-import type {
-  MeiliSearch,
-  MultiSearchQuery,
-  SearchResponse,
-} from 'meilisearch';
 import { ContainerType } from '../../generic/key-utils';
 import { matchesNothing, searchFilter, type SearchFilter } from '../core/filters';
-import { HIGHLIGHT_POST_TAG, HIGHLIGHT_PRE_TAG } from '../core/highlight';
-import { toMeiliFilter } from './meiliFilter';
+import type { SearchSort, SortDirection } from '../core/sort';
+import type { SearchClient, SearchQuery } from './searchClient';
 
 export const getContentSearchConfigUrl = () =>
   new URL(
@@ -36,6 +31,13 @@ export enum PublishStatus {
 }
 
 export const allPublishFilters: PublishStatus[] = Object.values(PublishStatus);
+
+/** Converts sort options like `'display_name:asc'` into sort keys. */
+const toSearchSort = (options: SearchSortOption[]): SearchSort =>
+  options.map((option) => {
+    const [field, direction] = option.split(':');
+    return { field, direction: direction as SortDirection };
+  });
 
 /**
  * Course blocks and library content (components, containers, collections) live in separate indexes.
@@ -200,7 +202,7 @@ export type HitType = ContentHit | CollectionHit | ContainerHit;
 
 /**
  * Convert search hits to camelCase
- * @param hit A search result directly from Meilisearch
+ * @param hit A search result directly from the search client, with `_formatted` holding the highlighted fields
  */
 export function formatSearchHit(hit: Record<string, any>): HitType {
   // eslint-disable-next-line @typescript-eslint/naming-convention
@@ -215,7 +217,7 @@ export function formatSearchHit(hit: Record<string, any>): HitType {
 }
 
 interface FetchSearchParams {
-  client: MeiliSearch;
+  client: SearchClient;
   indexName: string;
   searchKeywords: string;
   blockTypesFilter?: string[];
@@ -263,7 +265,7 @@ export async function fetchSearchResults({
     };
   }
 
-  const queries: MultiSearchQuery[] = [];
+  const queries: SearchQuery[] = [];
 
   const tagsFilterBuilt = tagsSearchFilter(tagsFilter);
 
@@ -278,14 +280,12 @@ export async function fetchSearchResults({
     .when(!!publishStatusFilter?.length, (b) => b.anyOf('publish_status', publishStatusFilter!))
     .build();
   queries.push({
-    indexUid: indexName,
+    indexName,
     q: searchKeywords,
-    filter: toMeiliFilter(hitsFilter),
-    attributesToHighlight: ['display_name', 'description', 'published'],
-    highlightPreTag: HIGHLIGHT_PRE_TAG,
-    highlightPostTag: HIGHLIGHT_POST_TAG,
-    attributesToCrop: ['description', 'published'],
-    sort,
+    filter: hitsFilter,
+    highlightFields: ['display_name', 'description', 'published'],
+    cropFields: ['description', 'published'],
+    sort: sort && toSearchSort(sort),
     offset,
     limit,
   });
@@ -295,22 +295,22 @@ export async function fetchSearchResults({
     queries.push({
       // We send search keywords so that the search results coincide with the filter counts.
       q: searchKeywords,
-      indexUid: indexName,
+      indexName,
       facets: ['block_type', 'content.problem_types', 'publish_status'],
       // We exclude the block type filter here so we get all the other available options for it.
-      filter: toMeiliFilter(searchFilter().and(extraFilter).and(tagsFilterBuilt).build()),
+      filter: searchFilter().and(extraFilter).and(tagsFilterBuilt).build(),
       limit: 0, // We don't need any "hits" for this - just the facetDistribution
     });
   }
 
-  const { results } = await client.multiSearch({ queries });
+  const results = await client.multiSearch(queries);
   const hitLength = results[0].hits.length;
   return {
     hits: results[0].hits.map(formatSearchHit) as ContentHit[],
-    totalHits: results[0].totalHits ?? results[0].estimatedTotalHits ?? hitLength,
-    blockTypes: results[1]?.facetDistribution?.block_type ?? {},
-    problemTypes: results[1]?.facetDistribution?.['content.problem_types'] ?? {},
-    publishStatus: results[1]?.facetDistribution?.publish_status ?? {},
+    totalHits: results[0].totalHits,
+    blockTypes: results[1]?.facetCounts.block_type ?? {},
+    problemTypes: results[1]?.facetCounts['content.problem_types'] ?? {},
+    publishStatus: results[1]?.facetCounts.publish_status ?? {},
     nextOffset: hitLength === limit ? offset + limit : undefined,
   };
 }
@@ -319,7 +319,7 @@ export async function fetchSearchResults({
  * Fetch the block types facet distribution for the search results.
  */
 export const fetchBlockTypes = async (
-  client: MeiliSearch,
+  client: SearchClient,
   indexName: string,
   extraFilter?: SearchFilter,
 ): Promise<Record<string, number>> => {
@@ -327,16 +327,14 @@ export const fetchBlockTypes = async (
     return {};
   }
 
-  const { results } = await client.multiSearch({
-    queries: [{
-      indexUid: indexName,
-      facets: ['block_type'],
-      filter: toMeiliFilter(extraFilter),
-      limit: 0, // We don't need any "hits" for this - just the facetDistribution
-    }],
-  });
+  const results = await client.multiSearch([{
+    indexName,
+    facets: ['block_type'],
+    filter: extraFilter,
+    limit: 0, // We don't need any "hits" for this - just the facet counts
+  }]);
 
-  const blockTypeFacet = results[0].facetDistribution?.block_type;
+  const blockTypeFacet = results[0].facetCounts.block_type;
 
   return blockTypeFacet ? camelCaseObject(blockTypeFacet) : {};
 };
@@ -362,8 +360,8 @@ export async function fetchAvailableTagOptions({
   parentTagPath,
   // Ideally this would include 'tagSearchKeywords' to filter the tag tree by keyword search but that's not possible yet
 }: {
-  /** The Meilisearch client instance */
-  client: MeiliSearch;
+  /** The search client instance */
+  client: SearchClient;
   /** Which index to search */
   indexName: string;
   /** Overall query string for the search; may be empty */
@@ -392,20 +390,19 @@ export async function fetchAvailableTagOptions({
     depth = parentTagPath.split(TAG_SEP).length;
     facetName = `tags.level${depth - 1}`;
   }
-  const filter = toMeiliFilter(
-    searchFilter()
-      .and(extraFilter)
-      .and(blockTypesSearchFilter(blockTypesFilter))
-      .when(!!parentTagPath, (b) => b.eq(tagField(parentTagPath!), parentTagPath!))
-      .build(),
-  );
+  const filter = searchFilter()
+    .and(extraFilter)
+    .and(blockTypesSearchFilter(blockTypesFilter))
+    .when(!!parentTagPath, (b) => b.eq(tagField(parentTagPath!), parentTagPath!))
+    .build();
 
   // As an optimization, start pre-loading the data about "has child tags", if we will need it later.
   // Notice we don't 'await' the result of this request, so it can happen in parallel with the main request that follows
   const maybeHasChildren = depth > 0 && depth < 4; // If depth=0, it definitely has children; we don't support depth > 4
   const nextLevelFacet = `tags.level${depth}`; // This will give the children of the current tags.
   const preloadChildTagsData = maybeHasChildren ?
-    client.index(indexName).searchForFacetValues({
+    client.searchFacetValues({
+      indexName,
       facetName: nextLevelFacet,
       facetQuery: parentTagPath,
       q: searchKeywords,
@@ -417,7 +414,8 @@ export async function fetchAvailableTagOptions({
   // requested the facets by passing { facets: ["tags"] } into the main search request; that works fine for loading the
   // root tags but can't load specific child tags like we can using this approach.
   const tags: TagEntry[] = [];
-  const { facetHits } = await client.index(indexName).searchForFacetValues({
+  const facetHits = await client.searchFacetValues({
+    indexName,
     facetName,
     // It's not super clear in the documentation, but facetQuery is basically a "startsWith" query, which is what we
     // need here to return just the tags below the selected parent tag. However, it's a fuzzy query that may match
@@ -453,7 +451,7 @@ export async function fetchAvailableTagOptions({
   if (maybeHasChildren) {
     if (preloadChildTagsData === undefined) { throw new Error('Child tags data unexpectedly not pre-loaded'); }
     // Retrieve the children of the current tags:
-    const { facetHits: childFacetHits } = await preloadChildTagsData;
+    const childFacetHits = await preloadChildTagsData;
     if (childFacetHits.length >= meilisearchFacetLimit) {
       // Assume they all have child tags; we can't retrieve more than 100 facet values (per Meilisearch docs) so
       // we can't say for sure on a tag-by-tag basis, but we know that at least some of them have children, so
@@ -499,8 +497,8 @@ export async function fetchTagsThatMatchKeyword({
   extraFilter,
   tagSearchKeywords,
 }: {
-  /** The Meilisearch client instance */
-  client: MeiliSearch;
+  /** The search client instance */
+  client: SearchClient;
   /** Which index to search */
   indexName: string;
   /** Filter to only include these block types e.g. `["problem", "html"]` */
@@ -523,10 +521,12 @@ export async function fetchTagsThatMatchKeyword({
   // We search for any matches of the keyword in the "tags" field, respecting the current filters like block type filter
   // or current course filter. (Unfortunately we cannot also include the overall `searchKeywords` so this will match
   // against more content than it should.)
-  const { hits } = await client.index(indexName).search(tagSearchKeywords, {
-    filter: toMeiliFilter(searchFilter().and(extraFilter).and(blockTypesSearchFilter(blockTypesFilter)).build()),
-    attributesToSearchOn: ['tags.taxonomy', 'tags.level0', 'tags.level1', 'tags.level2', 'tags.level3'],
-    attributesToRetrieve: ['tags'],
+  const { hits } = await client.search({
+    indexName,
+    q: tagSearchKeywords,
+    filter: searchFilter().and(extraFilter).and(blockTypesSearchFilter(blockTypesFilter)).build(),
+    searchFields: ['tags.taxonomy', 'tags.level0', 'tags.level1', 'tags.level2', 'tags.level3'],
+    retrieveFields: ['tags'],
     limit,
     // TODO: improve this - use 'showMatchesPosition: true' to know exactly which tags match. Previously it didn't
     // provide the detail we need (https://github.com/orgs/meilisearch/discussions/550) but it has now been implemented
@@ -564,21 +564,23 @@ export async function fetchTagsThatMatchKeyword({
  * Fetch the blocks that match query
  */
 export const fetchContentHits = async (
-  client: MeiliSearch,
+  client: SearchClient,
   indexName: string,
   extraFilter?: SearchFilter,
   limit?: number,
   attributesToRetrieve?: string[],
-): Promise<SearchResponse<Record<string, any>>> => {
+): Promise<{ hits: Record<string, any>[]; estimatedTotalHits: number; }> => {
   if (matchesNothing(extraFilter)) {
-    return { hits: [], query: '', processingTimeMs: 0, offset: 0, limit: limit ?? 0, estimatedTotalHits: 0 };
+    return { hits: [], estimatedTotalHits: 0 };
   }
 
-  const results = await client.index(indexName).search('', {
-    filter: toMeiliFilter(extraFilter),
+  const { hits, totalHits } = await client.search({
+    indexName,
+    q: '',
+    filter: extraFilter,
     limit,
-    attributesToRetrieve,
+    retrieveFields: attributesToRetrieve,
   });
 
-  return results;
+  return { hits, estimatedTotalHits: totalHits };
 };

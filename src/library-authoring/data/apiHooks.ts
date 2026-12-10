@@ -11,7 +11,6 @@ import {
   UseQueryResult,
 } from '@tanstack/react-query';
 import { useCallback } from 'react';
-import { type MeiliSearch } from 'meilisearch';
 
 import { getBlockType, getLibraryId } from '@src/generic/key-utils';
 import * as api from './api';
@@ -21,6 +20,7 @@ import {
   useContentSearchResults,
   buildSearchQueryKey,
   searchFilter,
+  type SearchClient,
   type SearchIndexType,
 } from '../../search-manager';
 
@@ -857,7 +857,7 @@ export const useContainerChildren = <
  */
 const getSearchQueryKeyFromContent = (
   contentIds: string[],
-  client?: MeiliSearch,
+  client?: SearchClient,
   indexName?: string,
 ) => (
   buildSearchQueryKey({
