@@ -1,4 +1,6 @@
 import '@testing-library/jest-dom';
+import { webcrypto } from 'node:crypto';
+import { TextEncoder } from 'node:util';
 
 import { mergeConfig } from '@edx/frontend-platform';
 
@@ -68,6 +70,10 @@ class ResizeObserver {
 }
 
 window.ResizeObserver = ResizeObserver;
+
+// JSDOM has no TextEncoder or Web Crypto digest. The Typesense search client hashes filter values with them.
+global.TextEncoder = TextEncoder;
+Object.defineProperty(global.crypto, 'subtle', { value: webcrypto.subtle, configurable: true });
 
 // TinyMCE's UI cannot initialize under JSDOM. Stub out its theme so that editor initialization never completes in
 // tests (it will wait forever for the theme script to load). Tests that need editor content mock the relevant hooks.

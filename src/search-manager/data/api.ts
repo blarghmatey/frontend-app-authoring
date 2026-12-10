@@ -4,6 +4,7 @@ import { ContainerType } from '../../generic/key-utils';
 import { matchesNothing, searchFilter, type SearchFilter } from '../core/filters';
 import type { SearchSort, SortDirection } from '../core/sort';
 import {
+  FACET_VALUES_LIMIT,
   SEARCH_ENGINES,
   type SearchClient,
   type SearchCredential,
@@ -113,6 +114,9 @@ const tagField = (tagPath: string) => {
 const tagsSearchFilter = (tagPaths: string[] = []): SearchFilter => (
   tagPaths.reduce((filter, tagPath) => filter.eq(tagField(tagPath), tagPath), searchFilter()).build()
 );
+
+/** The index fields that hold tag paths, from the taxonomy down. */
+const TAG_FIELDS = ['tags.taxonomy', 'tags.level0', 'tags.level1', 'tags.level2', 'tags.level3'];
 
 /** Filter to only include these block types. An empty list adds no condition. */
 const blockTypesSearchFilter = (blockTypes: string[] = []): SearchFilter => (
@@ -395,8 +399,6 @@ export async function fetchAvailableTagOptions({
   /** Only fetch tags below this parent tag/taxonomy e.g. "Places > North America" */
   parentTagPath?: string;
 }): Promise<{ tags: TagEntry[]; mayBeMissingResults: boolean; }> {
-  const meilisearchFacetLimit = 100; // The 'maxValuesPerFacet' on the index. For Open edX we leave the default, 100.
-
   if (matchesNothing(extraFilter)) {
     return { tags: [], mayBeMissingResults: false };
   }
@@ -474,7 +476,7 @@ export async function fetchAvailableTagOptions({
     if (preloadChildTagsData === undefined) { throw new Error('Child tags data unexpectedly not pre-loaded'); }
     // Retrieve the children of the current tags:
     const childFacetHits = await preloadChildTagsData;
-    if (childFacetHits.length >= meilisearchFacetLimit) {
+    if (childFacetHits.length >= FACET_VALUES_LIMIT) {
       // Assume they all have child tags; we can't retrieve more than 100 facet values (per Meilisearch docs) so
       // we can't say for sure on a tag-by-tag basis, but we know that at least some of them have children, so
       // it's a safe bet that most/all of them have children. And it's not a huge problem if we say they have children
@@ -500,7 +502,7 @@ export async function fetchAvailableTagOptions({
 
   // If we hit the limit of facetHits, there are probably even more tags, but there is no API to retrieve
   // them (no pagination etc.), so just tell the user that not all tags could be displayed. This should be pretty rare.
-  return { tags, mayBeMissingResults: facetHits.length >= meilisearchFacetLimit };
+  return { tags, mayBeMissingResults: facetHits.length >= FACET_VALUES_LIMIT };
 }
 
 /**
@@ -538,6 +540,25 @@ export async function fetchTagsThatMatchKeyword({
     return { matches: [], mayBeMissingResults: false };
   }
 
+  const filter = searchFilter().and(extraFilter).and(blockTypesSearchFilter(blockTypesFilter)).build();
+  const tagSearchKeywordsLower = tagSearchKeywords.toLocaleLowerCase();
+  const matchesKeywords = (tagPath: string) => tagPath.toLocaleLowerCase().includes(tagSearchKeywordsLower);
+
+  if (!client.canRestrictSearchFields) {
+    // A keyword search can't be limited to the tag fields (Typesense keys fix the fields it matches against), so search
+    // the values of each tag field instead. This finds every matching tag, up to FACET_VALUES_LIMIT per level.
+    const levels = await Promise.all(
+      TAG_FIELDS.map((facetName) =>
+        client.searchFacetValues({ indexName, facetName, facetQuery: tagSearchKeywords, filter })
+      ),
+    );
+    const tagPaths = new Set(levels.flat().map(({ value }) => value).filter(matchesKeywords));
+    return {
+      matches: Array.from(tagPaths).map((tagPath) => ({ tagPath })),
+      mayBeMissingResults: levels.some((values) => values.length >= FACET_VALUES_LIMIT),
+    };
+  }
+
   const limit = 1000; // This is the most results we can retrieve in a single query.
 
   // We search for any matches of the keyword in the "tags" field, respecting the current filters like block type filter
@@ -546,16 +567,14 @@ export async function fetchTagsThatMatchKeyword({
   const { hits } = await client.search({
     indexName,
     q: tagSearchKeywords,
-    filter: searchFilter().and(extraFilter).and(blockTypesSearchFilter(blockTypesFilter)).build(),
-    searchFields: ['tags.taxonomy', 'tags.level0', 'tags.level1', 'tags.level2', 'tags.level3'],
+    filter,
+    searchFields: TAG_FIELDS,
     retrieveFields: ['tags'],
     limit,
     // TODO: improve this - use 'showMatchesPosition: true' to know exactly which tags match. Previously it didn't
     // provide the detail we need (https://github.com/orgs/meilisearch/discussions/550) but it has now been implemented
     // in newer versions of Meilisearch. See https://github.com/meilisearch/meilisearch/pull/5005 which fixes it.
   });
-
-  const tagSearchKeywordsLower = tagSearchKeywords.toLocaleLowerCase();
 
   const matches = new Set<string>();
 
@@ -572,7 +591,7 @@ export async function fetchTagsThatMatchKeyword({
   hits.forEach((hit) => {
     Object.values(hit.tags).forEach((tagPathList: string[]) => {
       tagPathList.forEach((tagPath) => {
-        if (tagPath.toLocaleLowerCase().includes(tagSearchKeywordsLower)) {
+        if (matchesKeywords(tagPath)) {
           matches.add(tagPath);
         }
       });

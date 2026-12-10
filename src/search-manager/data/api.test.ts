@@ -38,6 +38,34 @@ describe('getContentSearchConfig', () => {
     });
   });
 
+  it('reads a different engine for each index', async () => {
+    const { axiosMock } = initializeMocks();
+    axiosMock.onGet(getContentSearchConfigUrl()).reply(200, {
+      course: {
+        engine: 'meilisearch',
+        url: 'http://mock.meilisearch.local',
+        index_name: 'studio_course',
+        api_key: 'test-key',
+      },
+      library: {
+        engine: 'typesense',
+        url: 'http://typesense.local:8108',
+        index_name: 'studio_library',
+        api_key: 'scoped-key',
+      },
+    });
+
+    expect(await getContentSearchConfig()).toEqual({
+      course: meilisearch('studio_course'),
+      library: {
+        engine: 'typesense',
+        url: 'http://typesense.local:8108',
+        indexName: 'studio_library',
+        apiKey: 'scoped-key',
+      },
+    });
+  });
+
   it('refuses a credential for an unknown engine', async () => {
     const { axiosMock } = initializeMocks();
     axiosMock.onGet(getContentSearchConfigUrl()).reply(200, {

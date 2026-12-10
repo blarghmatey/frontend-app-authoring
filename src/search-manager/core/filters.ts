@@ -59,6 +59,38 @@ const presentValues = (field: string, values: readonly string[]): string[] => {
   return present;
 };
 
+/** One condition of a `SearchFilter`, parsed. */
+export interface FilterCondition {
+  field: string;
+  value: string;
+  /** The condition is `field` is not equal to (or, for list fields, does not contain) `value`. */
+  negated: boolean;
+}
+
+/** Parses a condition (`"field:value"`, `"field:-value"` or `"field:\\-value"`) for a search client to render. */
+export const parseCondition = (condition: string): FilterCondition => {
+  // Fields never contain `:`, so the first `:` separates the field from the value.
+  const index = condition.indexOf(':');
+  const field = condition.slice(0, index);
+  const rawValue = condition.slice(index + 1);
+  // Escaped `\-`: the `-` is part of the value.
+  if (rawValue.startsWith('\\-')) {
+    return { field, value: rawValue.slice(1), negated: false };
+  }
+  // Leading `-`: negation.
+  if (rawValue.startsWith('-')) {
+    return { field, value: rawValue.slice(1), negated: true };
+  }
+  return { field, value: rawValue, negated: false };
+};
+
+/** Returns the field of a match-nothing marker (see `MATCH_NOTHING_PREFIX`), or undefined for any other entry. */
+export const matchNothingField = (entry: FacetFilter): string | undefined => (
+  typeof entry === 'string' && entry.startsWith(MATCH_NOTHING_PREFIX) ?
+    entry.slice(MATCH_NOTHING_PREFIX.length) :
+    undefined
+);
+
 /** Returns true if the filter can never match anything, so no search request needs to be sent. */
 export const matchesNothing = (filter?: SearchFilter): boolean => (
   !!filter?.some((entry) => typeof entry === 'string' && entry.startsWith(MATCH_NOTHING_PREFIX))

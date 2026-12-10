@@ -7,9 +7,10 @@
 import type { SearchFilter } from '../core/filters';
 import type { SearchSort } from '../core/sort';
 import { MeilisearchClient } from './meilisearchClient';
+import { TypesenseClient } from './typesenseClient';
 
 /** The engines the CMS can return credentials for. */
-export const SEARCH_ENGINES = ['meilisearch'] as const;
+export const SEARCH_ENGINES = ['meilisearch', 'typesense'] as const;
 
 export type SearchEngine = typeof SEARCH_ENGINES[number];
 
@@ -20,6 +21,12 @@ export interface SearchCredential {
   indexName: string;
   apiKey: string;
 }
+
+/**
+ * The most values returned for a facet, in facet counts and facet value searches: Meilisearch's default
+ * `maxValuesPerFacet`, which Open edX leaves as is. The Typesense client asks for as many.
+ */
+export const FACET_VALUES_LIMIT = 100;
 
 /** One search request. */
 export interface SearchQuery {
@@ -40,7 +47,7 @@ export interface SearchQuery {
   highlightFields?: string[];
   /** Highlighted fields to cut down to the words around the match. */
   cropFields?: string[];
-  /** Only match the keywords against these fields. */
+  /** Only match the keywords against these fields. Only for clients with `canRestrictSearchFields`. */
   searchFields?: string[];
   /** Only return these fields of each document. */
   retrieveFields?: string[];
@@ -79,6 +86,8 @@ export interface SearchClient {
   /** The engine URL. With `apiKey`, part of the React Query keys, so new credentials refetch. */
   readonly host: string;
   readonly apiKey: string;
+  /** Whether a query can set `searchFields`. Typesense keys fix the fields keywords are matched against. */
+  readonly canRestrictSearchFields: boolean;
   /** Runs the queries in one request; the results are in the same order. */
   multiSearch(queries: SearchQuery[]): Promise<SearchResult[]>;
   search(query: SearchQuery): Promise<SearchResult>;
@@ -90,5 +99,7 @@ export const createSearchClient = ({ engine, url, apiKey }: SearchCredential): S
   switch (engine) {
     case 'meilisearch':
       return new MeilisearchClient(url, apiKey);
+    case 'typesense':
+      return new TypesenseClient(url, apiKey);
   }
 };

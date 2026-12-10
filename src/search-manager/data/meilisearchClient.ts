@@ -45,6 +45,8 @@ const toSearchResult = (response: SearchResponse<Record<string, any>>): SearchRe
 
 /** A `SearchClient` for Meilisearch, using the official `meilisearch` client. */
 export class MeilisearchClient implements SearchClient {
+  readonly canRestrictSearchFields = true;
+
   private readonly client: MeiliSearch;
 
   constructor(readonly host: string, readonly apiKey: string) {
