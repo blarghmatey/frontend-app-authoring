@@ -3,7 +3,13 @@ import { getAuthenticatedHttpClient } from '@edx/frontend-platform/auth';
 import { ContainerType } from '../../generic/key-utils';
 import { matchesNothing, searchFilter, type SearchFilter } from '../core/filters';
 import type { SearchSort, SortDirection } from '../core/sort';
-import type { SearchClient, SearchQuery } from './searchClient';
+import {
+  SEARCH_ENGINES,
+  type SearchClient,
+  type SearchCredential,
+  type SearchEngine,
+  type SearchQuery,
+} from './searchClient';
 
 export const getContentSearchConfigUrl = () =>
   new URL(
@@ -44,24 +50,40 @@ const toSearchSort = (options: SearchSortOption[]): SearchSort =>
  */
 export type SearchIndexType = 'course' | 'library';
 
+/** The search credential for each index. */
+export type ContentSearchConfig = Record<SearchIndexType, SearchCredential>;
+
+const toSearchCredential = (data: Record<string, string>): SearchCredential => {
+  if (!SEARCH_ENGINES.includes(data.engine as SearchEngine)) {
+    throw new Error(`Unsupported search engine: "${data.engine}"`);
+  }
+  return {
+    engine: data.engine as SearchEngine,
+    url: data.url,
+    indexName: data.index_name,
+    apiKey: data.api_key,
+  };
+};
+
 /**
  * Get the content search configuration from the CMS.
+ *
+ * Each index has its own credential, under `course` and `library`, because a key minted for one index finds nothing
+ * in the other. Older backends return one Meilisearch key at the top level that covers both indexes, with
+ * `course_index_name` and `library_index_name`, or only `index_name` when one index holds both.
  */
-export const getContentSearchConfig = async (): Promise<{
-  url: string;
-  courseIndexName: string;
-  libraryIndexName: string;
-  apiKey: string;
-}> => {
+export const getContentSearchConfig = async (): Promise<ContentSearchConfig> => {
   const url = getContentSearchConfigUrl();
-  const response = await getAuthenticatedHttpClient().get(url);
-  return {
-    url: response.data.url,
-    // Older backends only return a single `index_name` that holds both courses and libraries.
-    courseIndexName: response.data.course_index_name ?? response.data.index_name,
-    libraryIndexName: response.data.library_index_name ?? response.data.index_name,
-    apiKey: response.data.api_key,
-  };
+  const { data } = await getAuthenticatedHttpClient().get(url);
+  const credential = (indexType: SearchIndexType): SearchCredential => (
+    data[indexType] ? toSearchCredential(data[indexType]) : {
+      engine: 'meilisearch',
+      url: data.url,
+      indexName: data[`${indexType}_index_name`] ?? data.index_name,
+      apiKey: data.api_key,
+    }
+  );
+  return { course: credential('course'), library: credential('library') };
 };
 
 /**

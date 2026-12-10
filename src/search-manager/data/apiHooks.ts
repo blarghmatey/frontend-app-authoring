@@ -19,8 +19,7 @@ import {
   type SearchIndexType,
   fetchContentHits,
 } from './api';
-import { MeilisearchClient } from './meilisearchClient';
-import type { SearchClient } from './searchClient';
+import { createSearchClient, type SearchClient } from './searchClient';
 
 /**
  * Load the search engine connection details from the CMS: the URL to use, the name of the course or library index, and
@@ -41,15 +40,10 @@ export const useContentSearchConnection = (indexType: SearchIndexType): {
     refetchOnMount: false,
   });
 
-  const indexName = indexType === 'library' ? connectionDetails?.libraryIndexName : connectionDetails?.courseIndexName;
-  const client = React.useMemo(() => {
-    if (connectionDetails?.apiKey === undefined || connectionDetails?.url === undefined) {
-      return undefined;
-    }
-    return new MeilisearchClient(connectionDetails.url, connectionDetails.apiKey);
-  }, [connectionDetails?.apiKey, connectionDetails?.url]);
+  const credential = connectionDetails?.[indexType];
+  const client = React.useMemo(() => credential && createSearchClient(credential), [credential]);
 
-  return { client, indexName, hasConnectionError };
+  return { client, indexName: credential?.indexName, hasConnectionError };
 };
 
 export const buildSearchQueryKey = ({

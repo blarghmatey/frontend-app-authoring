@@ -6,6 +6,20 @@
  */
 import type { SearchFilter } from '../core/filters';
 import type { SearchSort } from '../core/sort';
+import { MeilisearchClient } from './meilisearchClient';
+
+/** The engines the CMS can return credentials for. */
+export const SEARCH_ENGINES = ['meilisearch'] as const;
+
+export type SearchEngine = typeof SEARCH_ENGINES[number];
+
+/** What the CMS returns to search one index: the engine, its URL, the index name and a key scoped to the user. */
+export interface SearchCredential {
+  engine: SearchEngine;
+  url: string;
+  indexName: string;
+  apiKey: string;
+}
 
 /** One search request. */
 export interface SearchQuery {
@@ -70,3 +84,11 @@ export interface SearchClient {
   search(query: SearchQuery): Promise<SearchResult>;
   searchFacetValues(query: FacetValuesQuery): Promise<FacetValue[]>;
 }
+
+/** Returns the client for the credential's engine. */
+export const createSearchClient = ({ engine, url, apiKey }: SearchCredential): SearchClient => {
+  switch (engine) {
+    case 'meilisearch':
+      return new MeilisearchClient(url, apiKey);
+  }
+};
